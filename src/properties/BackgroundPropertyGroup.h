@@ -12,6 +12,7 @@
 
 
 #include "../Color.h"
+#include "../LinearGradient.h"
 #include "ImagePropertyGroup.h"
 
 #include "PropertiesTypes.h"
@@ -113,6 +114,18 @@ public:
      * \a newValue The new value or \c{std::nullopt} to unset the value.
      */
     void setImage(std::unique_ptr<ImagePropertyGroup> &&newValue);
+
+    /*!
+        The linear gradient to use for the background of an element.
+     */
+    std::optional<Union::LinearGradient> gradient() const;
+
+    /*!
+     * Set the value of gradient.
+     *
+     * \a newValue The new value or \c{std::nullopt} to unset the value.
+     */
+    void setGradient(const std::optional<Union::LinearGradient> &newValue);
 
     /*!
      * Returns if this property group has any value set.

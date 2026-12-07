@@ -36,12 +36,14 @@ void BackgroundPropertyGroupQuick::update(BackgroundPropertyGroup *newState)
     }
 
     Q_EMIT colorChanged();
+    Q_EMIT gradientChanged();
     Q_EMIT updated();
 }
 
 void BackgroundPropertyGroupQuick::refreshColors()
 {
     Q_EMIT colorChanged();
+    Q_EMIT gradientChanged();
     m_image->refreshColors();
 }
 
@@ -62,6 +64,36 @@ QJSValue BackgroundPropertyGroupQuick::color() const
 ImagePropertyGroupQuick *BackgroundPropertyGroupQuick::image() const
 {
     return m_image.get();
+}
+
+QJSValue BackgroundPropertyGroupQuick::gradient() const
+{
+    if (!m_state) {
+        return QJSValue(QJSValue::UndefinedValue);
+    }
+
+    auto value = m_state->gradient();
+    if (!value) {
+        return QJSValue(QJSValue::UndefinedValue);
+    }
+
+    QQmlEngine *engine = m_style->engine();
+    QJSValue gradientValue = engine->newObject();
+    gradientValue.setProperty(u"angle"_s, engine->toScriptValue(value->angle()));
+
+    QJSValue stops = engine->newArray();
+    const auto stopList = value->stops();
+    for (qsizetype i = 0; i < stopList.size(); ++i) {
+        const auto &stop = stopList.at(i);
+        QJSValue stopValue = engine->newObject();
+        stopValue.setProperty(u"color"_s, engine->toScriptValue(stop.color.toQColor()));
+        stopValue.setProperty(u"position"_s, engine->toScriptValue(stop.position));
+        stops.setProperty(i, stopValue);
+    }
+    stops.setProperty(u"length"_s, int(stopList.size()));
+    gradientValue.setProperty(u"stops"_s, stops);
+
+    return gradientValue;
 }
 
 #include "moc_BackgroundPropertyGroupQuick.cpp"

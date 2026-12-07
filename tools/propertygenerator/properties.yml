@@ -503,7 +503,11 @@ children:
                     A shorthand to set a background for an element. Setting this to "none" will
                     explicitly disable any background. Setting this to a color value will use that
                     color as background. Setting it to a url will use that as image source for the
-                    background.
+                    background. A `linear-gradient()` value can also be used to set a gradient
+                    background. The angle uses the CSS convention where 0deg points to the top and
+                    90deg points to the right, and each color stop can optionally be given a
+                    position percentage. Example:
+                    `background: linear-gradient(90deg, #ff0000, #0000ff);`
 
         children:
             color:
@@ -522,7 +526,16 @@ children:
                         syntax: "(<url> (mask | inverted-mask) <color>) | <url>"
                         doc: |
                             A shorthand to set a background image for an element, potentially as a masked
-                            image with a specified color.
+                            image with a specified color. A `linear-gradient()` value can also be used
+                            to set a gradient background instead of an image.
+
+            gradient:
+                type: Union::LinearGradient
+
+                doc: |
+                    The linear gradient to use for the background of an element. This is set using
+                    a `linear-gradient()` value in the `background` or `background-image` property
+                    and is not exposed as a standalone CSS property.
 
     border:
         type: group

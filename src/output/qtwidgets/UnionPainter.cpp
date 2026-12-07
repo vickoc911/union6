@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include <QBrush>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QPainterPath>
@@ -18,6 +19,18 @@ using namespace Union::Properties;
 using namespace Union::Widgets;
 
 static Union::LruImageCache imageCache;
+
+// Converts a Union gradient into a QLinearGradient spanning the given
+// rectangle, following the CSS linear-gradient geometry.
+static QBrush gradientBrush(const Union::LinearGradient &gradient, const QRectF &rect)
+{
+    const auto [start, end] = gradient.lineForSize(rect.size());
+    QLinearGradient brush(start + rect.topLeft(), end + rect.topLeft());
+    for (const auto &stop : gradient.stops()) {
+        brush.setColorAt(stop.position, stop.color.toQColor());
+    }
+    return brush;
+}
 
 template<typename F>
 Borders borderFromProperties(Union::StylePropertyGroupPtr properties, F getter)
@@ -120,6 +133,10 @@ void UnionPainter::draw()
             if (m_overrideColor.isValid()) {
                 m_painter->setPen(Qt::transparent);
                 m_painter->setBrush(m_overrideColor);
+                m_painter->drawPath(path);
+            } else if (const auto &gradient = background->gradient(); gradient && gradient->isValid()) {
+                m_painter->setPen(Qt::transparent);
+                m_painter->setBrush(gradientBrush(*gradient, innerRect));
                 m_painter->drawPath(path);
             } else {
                 m_painter->setPen(Qt::transparent);

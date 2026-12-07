@@ -15,6 +15,7 @@ target_sources(Union PRIVATE
     InputPlugin.cpp
     Selector.cpp
     Color.cpp
+    LinearGradient.cpp
     PlatformPlugin.cpp
     StyleCache.cpp
     StylePackage.cpp
@@ -38,6 +39,7 @@ target_sources(Union PUBLIC
     Selector.h
     PropertiesTypes.h
     Color.h
+    LinearGradient.h
     PluginRegistry.h
     PlatformPlugin.h
     StylePackage.h

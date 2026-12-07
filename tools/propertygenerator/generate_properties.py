@@ -35,6 +35,7 @@ include_patterns = [
     {"pattern": "Q", "system_include": True},
     {"pattern": "Union::Properties::", "use_include": None},
     {"pattern": "Union::Color", "use_include": "../Color.h"},
+    {"pattern": "Union::LinearGradient", "use_include": "../LinearGradient.h"},
 ]
 
 # A mapping to map C++ types to CSS syntax

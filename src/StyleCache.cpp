@@ -146,9 +146,23 @@ std::unique_ptr<StylePrivate> StyleCache::load(const fs::path &path) const
     qsizetype count;
     reader >> count;
 
-    for (int i = 0; i < count; ++i) {
+    if (count < 0) {
+        qCDebug(UNION_GENERAL) << "Ignoring cache for style" << path.string() << "invalid rule count";
+        return nullptr;
+    }
+
+    for (qsizetype i = 0; i < count; ++i) {
         auto rule = StyleRule::create();
         reader >> rule;
+
+        // A cache written by a different version of the data model can
+        // desynchronize the stream mid-rule; stop as soon as the data can
+        // no longer be read reliably.
+        if (reader.status() != QDataStream::Status::Ok) {
+            qCDebug(UNION_GENERAL) << "Ignoring cache for style" << path.string() << "restoring cached data failed";
+            return nullptr;
+        }
+
         result->rules.append(rule);
     }
 

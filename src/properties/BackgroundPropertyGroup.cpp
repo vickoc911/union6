@@ -17,6 +17,7 @@ class Union::Properties::BackgroundPropertyGroupPrivate
 public:
     std::optional<Union::Color> color;
     std::unique_ptr<ImagePropertyGroup> image;
+    std::optional<Union::LinearGradient> gradient;
 };
 
 BackgroundPropertyGroup::BackgroundPropertyGroup()
@@ -30,6 +31,7 @@ BackgroundPropertyGroup::BackgroundPropertyGroup(const BackgroundPropertyGroup &
     d->color = other.d->color;
     d->image = std::make_unique<ImagePropertyGroup>();
     *(d->image) = *(other.d->image);
+    d->gradient = other.d->gradient;
 }
 
 BackgroundPropertyGroup::BackgroundPropertyGroup(BackgroundPropertyGroup &&other)
@@ -44,6 +46,7 @@ BackgroundPropertyGroup &BackgroundPropertyGroup::operator=(const BackgroundProp
     if (this != &other) {
         d->color = other.d->color;
         *(d->image) = *(other.d->image);
+        d->gradient = other.d->gradient;
     }
     return *this;
 }
@@ -78,12 +81,29 @@ void BackgroundPropertyGroup::setImage(std::unique_ptr<ImagePropertyGroup> &&new
     d->image = std::move(newValue);
 }
 
+std::optional<Union::LinearGradient> BackgroundPropertyGroup::gradient() const
+{
+    return d->gradient;
+}
+
+void BackgroundPropertyGroup::setGradient(const std::optional<Union::LinearGradient> &newValue)
+{
+    if (newValue == d->gradient) {
+        return;
+    }
+
+    d->gradient = newValue;
+}
+
 bool BackgroundPropertyGroup::hasAnyValue() const
 {
     if (d->color.has_value()) {
         return true;
     }
     if (d->image && d->image->hasAnyValue()) {
+        return true;
+    }
+    if (d->gradient.has_value()) {
         return true;
     }
     return false;
@@ -99,6 +119,9 @@ bool BackgroundPropertyGroup::isEmpty() const
         return false;
     }
     if (d->image && !d->image->isEmpty()) {
+        return false;
+    }
+    if (d->gradient.has_value() && d->gradient.value() != emptyValue<Union::LinearGradient>()) {
         return false;
     }
 
@@ -148,6 +171,12 @@ QString BackgroundPropertyGroup::toString(int indentation, ToStringFlags flags) 
     } else {
         out << empty << maybeNewLine;
     }
+    out << indent(indentation, multiline, false) << "gradient: ";
+    if (d->gradient) {
+        out << d->gradient->toString() << maybeNewLine;
+    } else {
+        out << empty << maybeNewLine;
+    }
 
     if (types) {
         out << indent(indentation - 2, multiline, true) << ")";
@@ -174,6 +203,9 @@ void BackgroundPropertyGroup::resolveProperties(const BackgroundPropertyGroup *s
         }
         ImagePropertyGroup::resolveProperties(source->d->image.get(), destination->d->image.get());
     }
+    if (!destination->d->gradient.has_value()) {
+        destination->d->gradient = source->d->gradient;
+    }
 }
 
 std::unique_ptr<BackgroundPropertyGroup> BackgroundPropertyGroup::empty()
@@ -181,6 +213,7 @@ std::unique_ptr<BackgroundPropertyGroup> BackgroundPropertyGroup::empty()
     auto result = std::make_unique<BackgroundPropertyGroup>();
     result->d->color = emptyValue<Union::Color>();
     result->d->image = ImagePropertyGroup::empty();
+    result->d->gradient = emptyValue<Union::LinearGradient>();
     return result;
 }
 
@@ -194,6 +227,9 @@ bool Union::Properties::operator==(const BackgroundPropertyGroup &left, const Ba
             return false;
         }
     } else if (left.image() != right.image()) {
+        return false;
+    }
+    if (left.gradient() != right.gradient()) {
         return false;
     }
     return true;
@@ -220,6 +256,7 @@ QDataStream &operator<<(QDataStream &stream, const Union::Properties::Background
             stream << data;
         }
     }
+    stream << type->gradient();
     return stream;
 }
 
@@ -239,6 +276,11 @@ QDataStream &operator>>(QDataStream &stream, std::unique_ptr<Union::Properties::
             stream >> data;
             type->setImage(std::move(data));
         }
+    }
+    {
+        std::optional<Union::LinearGradient> data;
+        stream >> data;
+        type->setGradient(data);
     }
 
     return stream;

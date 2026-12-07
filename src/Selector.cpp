@@ -466,6 +466,9 @@ QDataStream &operator>>(QDataStream &stream, Union::SelectorList &selectors)
 {
     qsizetype size;
     stream >> size;
+    if (size < 0) {
+        return stream;
+    }
 
     for (qsizetype i = 0; i < size; ++i) {
         SelectorType selectorType;
@@ -482,6 +485,10 @@ QDataStream &operator>>(QDataStream &stream, Union::SelectorList &selectors)
                        SelectorType::AnyElement,
                        SelectorType::ChildCombinator,
                        SelectorType::DescendantCombinator>(selectorType, stream, selectors);
+
+        if (stream.status() != QDataStream::Status::Ok) {
+            return stream;
+        }
     }
 
     return stream;

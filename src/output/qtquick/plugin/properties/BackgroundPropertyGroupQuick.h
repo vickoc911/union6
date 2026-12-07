@@ -61,6 +61,17 @@ public:
     Q_PROPERTY(Union::Quick::ImagePropertyGroupQuick *image READ image CONSTANT)
     ImagePropertyGroupQuick *image() const;
 
+    /*!
+     * \qmlproperty QJSValue BackgroundPropertyGroupQuick::gradient
+     *
+     * Exposes BackgroundPropertyGroup::gradient to QML as an object with an
+     * `angle` property (in degrees, CSS convention) and a `stops` array of
+     * objects with a `color` and a `position` (in the range 0..1) property.
+     */
+    Q_PROPERTY(QJSValue gradient READ gradient NOTIFY gradientChanged)
+    QJSValue gradient() const;
+    Q_SIGNAL void gradientChanged();
+
 private:
     QuickStyle *m_style = nullptr;
     std::unique_ptr<ImagePropertyGroupQuick> m_image;

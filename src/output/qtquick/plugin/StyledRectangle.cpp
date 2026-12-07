@@ -201,6 +201,7 @@ QSGNode *StyledRectangle::updateShaderNode(QSGNode *node, const StylePropertyGro
         backgroundNode->setRadius(radii);
         backgroundNode->setColor(background->color().value_or(Color{}).toQColor());
         backgroundNode->setImage(background->image());
+        backgroundNode->setGradient(background->gradient());
         backgroundNode->setWindow(window());
         backgroundNode->update();
     }

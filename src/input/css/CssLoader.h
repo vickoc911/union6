@@ -4,9 +4,13 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
+#include <string>
 
 #include <Selector.h>
 #include <StyleRule.h>
+
+#include <LinearGradient.h>
 
 #include "StyleLoader.h"
 
@@ -41,5 +45,8 @@ private:
     void setIconProperty(StylePropertyGroup *output, const cssparser::Property &property);
     void setShadowProperty(StylePropertyGroup *output, const cssparser::Property &property);
 
+    Union::LinearGradient parseLinearGradient(const std::string &arguments, const QString &rootVariables);
+
     std::filesystem::path m_stylePath;
+    std::map<int, Union::LinearGradient> m_gradients;
 };

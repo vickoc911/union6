@@ -9,6 +9,10 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 
+#include <QtMath>
+
+#include <set>
+
 #include <Color.h>
 #include <Style.h>
 #include <StyleRule.h>
@@ -34,6 +38,280 @@ bool matches_keyword(const cssparser::Value &value, const QString &keyword)
 
     auto string = QString::fromStdString(value.get<std::string>());
     return string.compare(keyword, Qt::CaseInsensitive) == 0;
+}
+
+QString readCssFile(const fs::path &path)
+{
+    QFile file(QString::fromStdString(path.string()));
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        qCWarning(UNION_CSS) << "Could not open CSS file" << QString::fromStdString(path.string());
+        return {};
+    }
+
+    return QString::fromUtf8(file.readAll());
+}
+
+// Collects the transitive @import closure of \a entry in parse order, that is
+// with the imported files before the importing file, matching the cascade
+// order the CSS parser uses.
+void collectCssImports(const fs::path &entry, std::set<fs::path> &seen, QStringList &ordered)
+{
+    if (!seen.insert(entry).second) {
+        return;
+    }
+    ordered.append(QString::fromStdString(entry.string()));
+
+    static const QRegularExpression importRe(u"@import\\s+['\"]([^'\"]+)['\"]\\s*;"_s);
+    auto match = importRe.globalMatch(readCssFile(entry));
+    while (match.hasNext()) {
+        const auto imported = entry.parent_path() / fs::path(match.next().captured(1).toStdString());
+        collectCssImports(fs::weakly_canonical(imported), seen, ordered);
+    }
+}
+
+// The CSS parser cannot tokenize linear-gradient() values, so replace every
+// gradient value on a background or background-image property with a url()
+// sentinel that the parser accepts, remembering the raw arguments per id.
+QString preprocessLinearGradients(const QString &css, std::map<int, std::string> &arguments)
+{
+    static const QRegularExpression gradientRe(
+        u"(?<![-\\w])background(?:-image)?\\s*:\\s*(linear-gradient)\\s*\\("_s,
+        QRegularExpression::CaseInsensitiveOption);
+
+    QString result;
+    int lastEnd = 0;
+    int offset = 0;
+    while (true) {
+        const QRegularExpressionMatch match = gradientRe.match(css, offset);
+        if (!match.hasMatch()) {
+            break;
+        }
+
+        // Find the parenthesis that closes the argument list, skipping quoted
+        // strings so that parentheses inside string values are not counted.
+        const int openParen = match.capturedEnd(0) - 1;
+        int depth = 0;
+        int closeParen = -1;
+        bool inString = false;
+        QChar quote;
+        for (int i = openParen; i < css.size(); ++i) {
+            const QChar c = css.at(i);
+            if (inString) {
+                if (c == quote) {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+                inString = true;
+                quote = c;
+            } else if (c == QLatin1Char('(')) {
+                ++depth;
+            } else if (c == QLatin1Char(')')) {
+                --depth;
+                if (depth == 0) {
+                    closeParen = i;
+                    break;
+                }
+            }
+        }
+
+        if (closeParen < 0) {
+            qCWarning(UNION_CSS) << "Unbalanced parentheses in linear-gradient() value, line" << css.left(openParen).count(QLatin1Char('\n')) + 1;
+            offset = openParen + 1;
+            continue;
+        }
+
+        const int id = arguments.size();
+        arguments[id] = css.mid(openParen + 1, closeParen - openParen - 1).trimmed().toStdString();
+
+        result += css.mid(lastEnd, match.capturedStart(1) - lastEnd);
+        result += u"url(union-internal-linear-gradient-"_s + QString::number(id) + u")"_s;
+        lastEnd = closeParen + 1;
+        offset = closeParen + 1;
+    }
+    result += css.mid(lastEnd);
+
+    return result;
+}
+
+// Returns the index of the closing brace matching the opening brace at
+// \a open, skipping quoted strings and comments, or -1 if unbalanced.
+int matchingBrace(const QString &css, int open, int end)
+{
+    int depth = 0;
+    for (int i = open; i < end; ++i) {
+        const QChar c = css.at(i);
+        if (c == QLatin1Char('/')) {
+            const int close = css.indexOf(u"*/"_s, i + 2);
+            i = close < 0 ? end : close + 1;
+            continue;
+        }
+        if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+            const QChar quote = c;
+            ++i;
+            while (i < end && css.at(i) != quote) {
+                if (css.at(i) == QLatin1Char('\\')) {
+                    ++i;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (c == QLatin1Char('{')) {
+            ++depth;
+            if (depth > 1) {
+                // The inner block can contain braces of its own; skip it.
+                const int innerClose = matchingBrace(css, i, end);
+                if (innerClose < 0) {
+                    return -1;
+                }
+                i = innerClose;
+                continue;
+            }
+        } else if (c == QLatin1Char('}')) {
+            --depth;
+            if (depth == 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+// Collects every declaration block within [start, end) whose selector list
+// contains :root, recursing into at-rule bodies (such as @media).
+void collectRootBlocks(const QString &css, int start, int end, QStringList &blocks)
+{
+    int pos = start;
+    while (pos < end) {
+        const QChar c = css.at(pos);
+        if (c == QLatin1Char('/')) {
+            const int close = css.indexOf(u"*/"_s, pos + 2);
+            pos = close < 0 ? end : close + 2;
+        } else if (c == QLatin1Char('"') || c == QLatin1Char('\'')) {
+            const QChar quote = c;
+            ++pos;
+            while (pos < end && css.at(pos) != quote) {
+                if (css.at(pos) == QLatin1Char('\\')) {
+                    ++pos;
+                }
+                ++pos;
+            }
+            ++pos;
+        } else if (c == QLatin1Char('{')) {
+            // The rule prelude is the text after the last statement
+            // separator, so that top-level statements such as @import are
+            // not included.
+            int preludeStart = start;
+            const int cut = qMax(css.lastIndexOf(QLatin1Char(';'), pos - 1), css.lastIndexOf(QLatin1Char('}'), pos - 1));
+            if (cut >= start) {
+                preludeStart = cut + 1;
+            }
+            const QString prelude = css.mid(preludeStart, pos - preludeStart).trimmed();
+            const int close = matchingBrace(css, pos, end);
+            if (close < 0) {
+                return;
+            }
+            if (prelude.startsWith(QLatin1Char('@'))) {
+                collectRootBlocks(css, pos + 1, close, blocks);
+            } else if (prelude.contains(u":root"_s, Qt::CaseInsensitive)) {
+                blocks.append(css.mid(preludeStart, close - preludeStart + 1));
+            }
+            pos = close + 1;
+            start = pos;
+        } else {
+            ++pos;
+        }
+    }
+}
+
+// Extracts all :root declaration blocks from \a css. These define the custom
+// properties that var() references are resolved against.
+QString extractRootBlocks(const QString &css)
+{
+    QStringList blocks;
+    collectRootBlocks(css, 0, css.size(), blocks);
+    return blocks.join(u"\n"_s);
+}
+
+// Removes custom property declarations whose value contains a
+// linear-gradient(). The CSS parser cannot tokenize those, and var()
+// references resolving to a gradient are not supported.
+QString stripGradientDeclarations(QString css)
+{
+    static const QRegularExpression gradientDeclarationRe(
+        u"[ \\t]*--[^:;{}]+:[^;{}]*linear-gradient\\([^;{}]*;"_s,
+        QRegularExpression::CaseInsensitiveOption);
+    return css.remove(gradientDeclarationRe);
+}
+
+// Removes @import statements since the import closure is inlined by the caller.
+QString stripImportStatements(QString css)
+{
+    static const QRegularExpression importRe(
+        u"^[ \\t]*@import\\s+[^;]*;[ \\t]*\\r?\\n"_s,
+        QRegularExpression::MultilineOption);
+    return css.remove(importRe);
+}
+
+// Returns the id of a url() sentinel that marks a preprocessed linear
+// gradient, or -1 if the value is not such a sentinel.
+int linearGradientId(const cssparser::Value &value)
+{
+    if (value.type() != cssparser::Value::Type::Url) {
+        return -1;
+    }
+
+    const std::string name = fs::path{value.get<std::string>()}.filename().string();
+    static constexpr std::string_view prefix = "union-internal-linear-gradient-";
+    if (!name.starts_with(prefix)) {
+        return -1;
+    }
+
+    try {
+        return std::stoi(name.substr(prefix.size()));
+    } catch (const std::invalid_argument &) {
+        return -1;
+    }
+}
+
+// Fills in the unset (-1) stop positions of a gradient: the first stop is at
+// 0 and the last at 1, stops without an explicit position are distributed
+// evenly between their neighbors, matching the CSS color-stop rules.
+void distributeStopPositions(QVector<qreal> &positions)
+{
+    const int count = positions.size();
+    if (count < 2) {
+        return;
+    }
+
+    if (positions.first() < 0) {
+        positions.first() = 0.0;
+    }
+    if (positions.last() < 0) {
+        positions.last() = 1.0;
+    }
+
+    for (int i = 1; i < count - 1; ++i) {
+        if (positions[i] >= 0) {
+            continue;
+        }
+
+        int j = i - 1;
+        while (positions[j] < 0) {
+            --j;
+        }
+        int k = i + 1;
+        while (positions[k] < 0) {
+            ++k;
+        }
+        positions[i] = positions[j] + (positions[k] - positions[j]) * (i - j) / (k - j);
+    }
+
+    for (int i = 1; i < count; ++i) {
+        positions[i] = qMax(positions[i], positions[i - 1]);
+    }
 }
 
 template<typename T>
@@ -217,11 +495,56 @@ bool CssLoader::load(Style::Ptr style)
     auto defaultsPath =
         fs::path(QStandardPaths::locate(QStandardPaths::GenericDataLocation, u"union/css/defaults/default.css"_s, QStandardPaths::LocateFile).toStdString());
     styleSheet.import(defaultsPath);
-    styleSheet.parse();
 
-    const auto paths = styleSheet.paths();
-    for (const auto &path : paths) {
-        style->addCachePath(path);
+    // The CSS parser cannot tokenize linear-gradient() values, so the theme's
+    // files are preprocessed to replace them with url() sentinels. When no
+    // gradients are present the regular parser path is used untouched.
+    m_gradients.clear();
+    std::map<int, std::string> arguments;
+    QStringList themeFiles;
+    std::set<fs::path> seen;
+    collectCssImports(m_stylePath, seen, themeFiles);
+    QStringList preprocessed;
+    for (const auto &file : themeFiles) {
+        preprocessed.append(preprocessLinearGradients(readCssFile(fs::path{file.toStdString()}), arguments));
+    }
+
+    if (arguments.empty()) {
+        styleSheet.parse();
+
+        const auto paths = styleSheet.paths();
+        for (const auto &path : paths) {
+            style->addCachePath(path);
+        }
+    } else {
+        // Parse the preprocessed theme text, with the imports already inlined
+        // and stripped, after the defaults that import() parsed first.
+        styleSheet.parseString(stripImportStatements(preprocessed.join(u""_s)).toStdString());
+
+        for (const auto &file : themeFiles) {
+            style->addCachePath(fs::path{file.toStdString()});
+        }
+        // paths() does not report the import() closure when the sheet is
+        // parsed from a string, so add the defaults closure as well.
+        QStringList defaultFiles;
+        std::set<fs::path> defaultSeen;
+        collectCssImports(defaultsPath, defaultSeen, defaultFiles);
+        for (const auto &file : defaultFiles) {
+            style->addCachePath(fs::path{file.toStdString()});
+        }
+
+        // The gradient arguments are re-parsed in a separate sheet, so give
+        // that sheet the :root blocks defining the custom properties the
+        // arguments may reference through var().
+        QString rootVariables = extractRootBlocks(preprocessed.join(u""_s));
+        for (const auto &file : defaultFiles) {
+            rootVariables += u"\n"_s + extractRootBlocks(readCssFile(fs::path{file.toStdString()}));
+        }
+        rootVariables = stripGradientDeclarations(rootVariables);
+
+        for (const auto &[id, gradientArguments] : arguments) {
+            m_gradients[id] = parseLinearGradient(gradientArguments, rootVariables);
+        }
     }
 
     if (styleSheet.errors().size() > 0) {
@@ -428,9 +751,25 @@ void CssLoader::setBackgroundProperty(StylePropertyGroup *output, const cssparse
 {
     PropertyGroupBuilder background(output, &StylePropertyGroup::background, &StylePropertyGroup::setBackground);
 
+    auto setGradientProperty = [this, &background](const cssparser::Value &value) {
+        if (const int id = linearGradientId(value); id >= 0) {
+            if (const auto it = m_gradients.find(id); it != m_gradients.end()) {
+                background->setGradient(it->second);
+            }
+            return true;
+        }
+        return false;
+    };
+
     /* clang-format off */
     switchString(property
         ,Case{"background", [&](auto &&value) {
+            if (setGradientProperty(value)) {
+                return;
+            }
+            // The background shorthand resets the background-image slot, which
+            // also covers a gradient from an earlier rule.
+            background->setGradient(std::nullopt);
             if (matches_keyword(value, u"none"_s)) {
                 background->setColor(Union::Color{});
                 background->setImage(ImagePropertyGroup::empty());
@@ -444,6 +783,10 @@ void CssLoader::setBackgroundProperty(StylePropertyGroup *output, const cssparse
             background->setColor(to_color(value));
         }}
         ,Case{"background-image", [&](auto &&value) {
+            if (setGradientProperty(value)) {
+                return;
+            }
+            background->setGradient(std::nullopt);
             if (matches_keyword(value, u"none"_s)) {
                 background->setImage(ImagePropertyGroup::empty());
             } else {
@@ -699,4 +1042,125 @@ void CssLoader::setShadowProperty(StylePropertyGroup *output, const cssparser::P
             shadow->setColor(to_color(property.value(4)));
         }
     }
+}
+
+Union::LinearGradient CssLoader::parseLinearGradient(const std::string &arguments, const QString &rootVariables)
+{
+    Union::LinearGradient gradient;
+
+    // The arguments are parsed through the CSS parser itself, behind a dummy
+    // property with a wildcard syntax, so that colors and dimensions are
+    // tokenized the same way as everywhere else in the style. The :root
+    // blocks are included so that var() references in the arguments resolve
+    // against the theme's custom properties.
+    cssparser::StyleSheet styleSheet(std::filesystem::path{"/dev/null"});
+    styleSheet.parseString(rootVariables.toStdString()
+                           + std::string{"\n@property union-gradient-arguments { syntax: \"*\"; inherits: false; initial-value: none; }\n"
+                                         "foo { union-gradient-arguments: "}
+                           + arguments + "; }\n");
+
+    std::vector<cssparser::Value> values;
+    for (const auto &rule : styleSheet.rules()) {
+        for (const auto &property : rule.properties()) {
+            values.assign(property.values().begin(), property.values().end());
+        }
+    }
+
+    std::size_t i = 0;
+    if (!values.empty()) {
+        const auto &first = values.at(0);
+        if (first.type() == cssparser::Value::Type::Dimension) {
+            const auto dimension = first.get<cssparser::Dimension>();
+            if (dimension.unit() == cssparser::Dimension::Unit::Degrees) {
+                gradient.setAngle(dimension.value());
+                i = 1;
+            } else if (dimension.unit() == cssparser::Dimension::Unit::Radians) {
+                gradient.setAngle(qRadiansToDegrees(dimension.value()));
+                i = 1;
+            }
+        } else if (first.type() == cssparser::Value::Type::Integer) {
+            // A bare number is not a valid CSS angle, but accept it as degrees
+            // for convenience.
+            gradient.setAngle(first.get<int>());
+            i = 1;
+        } else if (matches_keyword(first, u"to"_s)) {
+            i = 1;
+
+            // Collect the one or two direction words after "to".
+            QString direction;
+            QString corner;
+            if (i < values.size() && values.at(i).type() == cssparser::Value::Type::String) {
+                direction = to_string(values.at(i)).toLower();
+                ++i;
+                if (i < values.size() && values.at(i).type() == cssparser::Value::Type::String) {
+                    corner = to_string(values.at(i)).toLower();
+                    ++i;
+                }
+            }
+
+            if (corner.isEmpty()) {
+                if (direction == u"top"_s) {
+                    gradient.setAngle(0.0);
+                } else if (direction == u"right"_s) {
+                    gradient.setAngle(90.0);
+                } else if (direction == u"bottom"_s) {
+                    gradient.setAngle(180.0);
+                } else if (direction == u"left"_s) {
+                    gradient.setAngle(270.0);
+                } else {
+                    qCWarning(UNION_CSS) << "Unknown direction in linear-gradient value:" << QString::fromStdString(arguments);
+                }
+            } else if ((direction == u"top"_s && corner == u"right"_s) || (direction == u"right"_s && corner == u"top"_s)) {
+                gradient.setAngle(45.0);
+            } else if ((direction == u"bottom"_s && corner == u"right"_s) || (direction == u"right"_s && corner == u"bottom"_s)) {
+                gradient.setAngle(135.0);
+            } else if ((direction == u"bottom"_s && corner == u"left"_s) || (direction == u"left"_s && corner == u"bottom"_s)) {
+                gradient.setAngle(225.0);
+            } else if ((direction == u"top"_s && corner == u"left"_s) || (direction == u"left"_s && corner == u"top"_s)) {
+                gradient.setAngle(315.0);
+            } else {
+                qCWarning(UNION_CSS) << "Unknown direction in linear-gradient value:" << QString::fromStdString(arguments);
+            }
+        }
+    }
+
+    QVector<Union::LinearGradient::Stop> stops;
+    QVector<qreal> positions;
+    for (; i < values.size(); ++i) {
+        const auto &value = values.at(i);
+        if (value.type() == cssparser::Value::Type::Color) {
+            stops.append(Union::LinearGradient::Stop{to_color(value), 0.0});
+            positions.append(-1.0);
+        } else if (!stops.isEmpty()) {
+            // A position for the previous color stop.
+            qreal position = -1.0;
+            if (value.type() == cssparser::Value::Type::Dimension) {
+                const auto dimension = value.get<cssparser::Dimension>();
+                if (dimension.unit() == cssparser::Dimension::Unit::Percent) {
+                    // The parser stores percentages as a fraction.
+                    position = dimension.value();
+                } else if (dimension.unit() == cssparser::Dimension::Unit::Number) {
+                    position = dimension.value();
+                }
+            } else if (value.type() == cssparser::Value::Type::Integer) {
+                position = value.get<int>();
+            }
+            if (position >= 0) {
+                positions.last() = qBound(0.0, position, 1.0);
+            }
+        }
+    }
+
+    if (stops.size() < 2) {
+        qCWarning(UNION_CSS) << "Ignoring linear-gradient value with" << stops.size() << "color stops:" << QString::fromStdString(arguments);
+        return gradient;
+    }
+
+    distributeStopPositions(positions);
+    for (qsizetype i = 0; i < stops.size(); ++i) {
+        stops[i].position = positions[i];
+    }
+    gradient.setStops(stops);
+
+    return gradient;
 }
