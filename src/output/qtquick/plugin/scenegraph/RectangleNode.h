@@ -3,6 +3,11 @@
 
 #pragma once
 
+#include <optional>
+
+#include <QImage>
+
+#include <LinearGradient.h>
 #include <properties/ImagePropertyGroup.h>
 
 #include "ShaderNode.h"
@@ -15,14 +20,21 @@ public:
     void setColor(const QColor &color);
     void setRadius(QVector4D radius);
     void setImage(Union::Properties::ImagePropertyGroup *image);
+    void setGradient(std::optional<Union::LinearGradient> gradient);
     void setWindow(QQuickWindow *window);
 
     void update() override;
 
 private:
+    QImage gradientImage(const QSizeF &size);
+
     bool m_changed = true;
     QColor m_color;
     QVector4D m_radius;
     Union::Properties::ImagePropertyGroup *m_image = nullptr;
+    std::optional<Union::LinearGradient> m_gradient;
     QQuickWindow *m_window = nullptr;
+
+    QImage m_gradientImage;
+    QSize m_gradientImageSize;
 };
